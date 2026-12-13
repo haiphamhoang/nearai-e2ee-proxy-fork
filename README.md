@@ -23,6 +23,7 @@ services:
       STRICT_TCB: ${STRICT_TCB:-false}
       VERIFY_STREAM_MODE: ${VERIFY_STREAM_MODE:-receipt-after}
       MODEL_ALLOWLIST: ${MODEL_ALLOWLIST:-}
+      PREFLIGHT_RETRY_BUDGET_MS: ${PREFLIGHT_RETRY_BUDGET_MS:-60000}
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true

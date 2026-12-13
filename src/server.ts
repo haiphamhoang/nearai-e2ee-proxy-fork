@@ -39,6 +39,7 @@ if (VERIFY_STREAM_MODE !== "receipt-after" && VERIFY_STREAM_MODE !== "receipt-be
     console.error("VERIFY_STREAM_MODE must be 'receipt-after' or 'receipt-before'");
     process.exit(1);
 }
+const PREFLIGHT_RETRY_BUDGET_MS = Number(process.env.PREFLIGHT_RETRY_BUDGET_MS ?? "60000");
 
 // The SDK verifies Gateway + model attestation (Intel TDX + NVIDIA GPU evidence),
 // pins Gateway TLS to the attested key, encrypts the whole request body to the
@@ -90,6 +91,51 @@ async function mapLimit<T>(items: readonly T[], limit: number, fn: (item: T) => 
             }
         }),
     );
+}
+
+// Transient preflight failures (evidence/collateral fetches) are safe to retry:
+// they happen BEFORE the prompt is encrypted and sent, so no inference is billed.
+// Never retry cryptographic failures or ambiguous completion-transport errors.
+function isRetryablePreflight(err: unknown): boolean {
+    const sdk = getSdkError(err);
+    if (!sdk || !sdk.retryable) return false;
+    if (isVerificationError(sdk)) return true; // quote.collateral_unavailable, gpu.*_request_failed, ...
+    const f = sdk.failure;
+    if (f.code === "api.transport_failed" || f.code === "api.http_status") {
+        return f.details.resource !== "completion"; // pre-inference API resources only
+    }
+    return false;
+}
+
+// Retry transient preflight failures until the time budget runs out.
+// Safe: these failures happen BEFORE the prompt is encrypted and sent,
+// so retries never run (or bill) inference twice.
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
+async function withPreflightRetry<T>(
+    fn: () => Promise<T>,
+    signal?: AbortSignal,
+    budgetMs = PREFLIGHT_RETRY_BUDGET_MS,
+): Promise<T> {
+    const deadline = Date.now() + budgetMs;
+    let delay = 500;
+    for (let attempt = 1; ; attempt++) {
+        if (signal?.aborted) throw new DOMException("Client closed request", "AbortError");
+        try {
+            return await fn();
+        } catch (err) {
+            const now = Date.now();
+            if (!isRetryablePreflight(err) || now >= deadline) throw err;
+            // Exponential backoff with jitter, capped at 5 s; never sleep past the deadline.
+            const wait = Math.min(Math.round(delay * (0.8 + Math.random() * 0.4)), deadline - now);
+            console.warn(
+                `[preflight] attempt ${attempt} failed (${getSdkError(err)?.failure.code}); ` +
+                `retrying in ${wait} ms, ${Math.round((deadline - now) / 1000)} s left`,
+            );
+            await sleep(wait);
+            delay = Math.min(delay * 2, 5000);
+        }
+    }
 }
 
 // ---- Model catalog: expose only E2EE-capable (Confidential TEE) models ----
@@ -259,7 +305,10 @@ async function handleChat(
     const started = Date.now();
 
     if (!wantsStream) {
-        const completion = await client.chat.completions.create({ ...params, stream: false }, { signal: ac.signal });
+        const completion = await withPreflightRetry(
+            async () => client.chat.completions.create({ ...params, stream: false }, { signal: ac.signal }),
+            ac.signal,
+        );
         const receipt = await verifyReceipt(completion.id);
         requireProviderTee(receipt); // verify BEFORE returning anything
         console.log(`[chat] model=${body.model} id=${completion.id} verified=provider_tee ms=${Date.now() - started}`);
@@ -269,7 +318,10 @@ async function handleChat(
 
     // Streaming: every chunk is AEAD-decrypted with a key derived from the ECDH
     // secret shared with the attested enclave, so forged chunks fail immediately.
-    const stream = await client.chat.completions.create({ ...params, stream: true }, { signal: ac.signal });
+    const stream = await withPreflightRetry(
+        async () => client.chat.completions.create({ ...params, stream: true }, { signal: ac.signal }),
+        ac.signal,
+    );
     res.writeHead(200, {
         "Content-Type": "text/event-stream",
         "Cache-Control": "no-cache",
@@ -389,7 +441,7 @@ server.listen(PORT, HOST, () => {
             const warm = cat.all[0]?.id;
             if (!warm) return;
             try {
-                await client.verify(warm);
+                await withPreflightRetry(() => client.verify(warm));
                 console.log(`[warmup] attestation verified for ${warm}`);
             } catch (e) {
                 console.error(`[warmup] failed: ${e instanceof Error ? e.message : String(e)}`);
