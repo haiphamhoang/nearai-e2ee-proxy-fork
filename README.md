@@ -14,7 +14,6 @@ Docker
 ```yaml
 services:
   nearai-e2ee-proxy:
-    build: .
     image: ghcr.io/overgodofchaos/nearai-e2ee-proxy:latest
     ports:
       - "${OUT_HOST:-0.0.0.0}:${OUT_PORT:-8000}:${PORT:-8000}"
