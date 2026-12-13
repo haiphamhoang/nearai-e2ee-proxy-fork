@@ -1,12 +1,23 @@
+# nearai-e2ee-proxy
 
+A local OpenAI-compatible proxy for [NEAR.AI](https://near.ai) confidential inference. It verifies the enclave's hardware attestation, encrypts every request end-to-end (E2EE v4) to the attested model key, and checks the signed receipt on each response - NEAR.AI never sees your prompts. Only Confidential TEE models are exposed.
+
+## Quick restart
+```shell
+curl -fsSLO https://raw.githubusercontent.com/overgodofchaos/nearai-e2ee-proxy/latest/compose.yaml
+curl -fsSLO https://raw.githubusercontent.com/overgodofchaos/nearai-e2ee-proxy/latest/.env.example
+cp .env.example .env    # set NEARAI_API_KEY and PROXY_API_KEY
+docker compose up -d
+```
 
 Docker
 ```yaml
 services:
   nearai-e2ee-proxy:
+    build: .
     image: ghcr.io/overgodofchaos/nearai-e2ee-proxy:v0.4.0
     ports:
-      - "8000:8000"
+      - "${OUT_HOST:-0.0.0.0}:${OUT_PORT:-8000}:${PORT:-8000}"
     environment:
       NEARAI_API_KEY: ${NEARAI_API_KEY:?set NEARAI_API_KEY in .env}
       PROXY_API_KEY: ${PROXY_API_KEY:-}
