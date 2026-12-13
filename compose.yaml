@@ -3,7 +3,7 @@ services:
     build: .
     image: ghcr.io/overgodofchaos/nearai-e2ee-proxy:v0.4.0
     ports:
-      - "8000:8000"
+      - "${OUT_HOST}:${OUT_PORT}:${PORT}"
     environment:
       NEARAI_API_KEY: ${NEARAI_API_KEY:?set NEARAI_API_KEY in .env}
       PROXY_API_KEY: ${PROXY_API_KEY:-}
