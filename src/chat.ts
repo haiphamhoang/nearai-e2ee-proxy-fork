@@ -1,12 +1,12 @@
 // Chat completions handler (streaming and non-streaming).
-import type { IncomingMessage, ServerResponse } from "node:http";
+import type { ServerResponse } from "node:http";
 import type OpenAI from "openai"; // types only; the runtime copy ships with the SDK
 import { client, VERIFY_STREAM_MODE } from "./config.js";
 import { getCatalog } from "./catalog.js";
 import { requireProviderTee, verifyReceipt } from "./verify.js";
 import { withPreflightRetry } from "./retry.js";
 import { sendJson } from "./http.js";
-import { httpError, isRecord } from "./utils.js";
+import { httpError } from "./utils.js";
 import { toHttpError } from "./errors.js";
 
 type ChatCompletionChunk = OpenAI.Chat.Completions.ChatCompletionChunk;
@@ -15,7 +15,6 @@ type ChatCompletionChunk = OpenAI.Chat.Completions.ChatCompletionChunk;
 type ChatCreateParams = OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming;
 
 export async function handleChat(
-    req: IncomingMessage,
     res: ServerResponse,
     body: Record<string, unknown> & { model: string },
 ): Promise<void> {

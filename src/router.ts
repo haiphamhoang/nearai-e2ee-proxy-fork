@@ -50,7 +50,7 @@ export async function route(req: IncomingMessage, res: ServerResponse): Promise<
             return;
         }
         try {
-            await handleChat(req, res, body as Record<string, unknown> & { model: string });
+            await handleChat(res, body as Record<string, unknown> & { model: string });
         } catch (err) {
             failChat(res, err);
         }
