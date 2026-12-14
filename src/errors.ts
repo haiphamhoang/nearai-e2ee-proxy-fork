@@ -1,6 +1,6 @@
-// Error mapping: SDK/JS errors -> HTTP-style error objects.
+// Maps any thrown value onto an OpenAI-style HTTP error description.
 import { getSdkError, isVerificationError } from "@nearai/inference-sdk/node";
-import type { ErrorWithStatus } from "./utils.js";
+import type { StatusedError } from "./utils.js";
 
 export interface HttpError {
     status: number;
@@ -9,8 +9,11 @@ export interface HttpError {
     message: string;
 }
 
+const CLIENT_CLOSED: HttpError = { status: 499, type: "client_closed", message: "Client closed request" };
+
 export function toHttpError(err: unknown): HttpError {
-    const sdk = getSdkError(err); // unwraps SDK errors from the OpenAI client's cause chain
+    // getSdkError unwraps SDK errors from the OpenAI client's cause chain.
+    const sdk = getSdkError(err);
     if (sdk) {
         return {
             status: 502,
@@ -19,17 +22,24 @@ export function toHttpError(err: unknown): HttpError {
             message: sdk.message,
         };
     }
+
     if (err instanceof Error) {
-        if (err.name === "AbortError" || err.name === "APIUserAbortError") {
-            return { status: 499, type: "client_closed", message: "Client closed request" };
-        }
-        const status = (err as Partial<ErrorWithStatus>).status;
+        if (err.name === "AbortError" || err.name === "APIUserAbortError") return CLIENT_CLOSED;
+
         const code = (err as { code?: unknown }).code;
-        if (code === "ABORT_ERR") return { status: 499, type: "client_closed", message: "Client closed request" };
+        if (code === "ABORT_ERR") return CLIENT_CLOSED;
+
+        const status = (err as Partial<StatusedError>).status;
         if (typeof status === "number") {
-            return { status, type: "upstream_error", code: typeof code === "string" ? code : undefined, message: err.message };
+            return {
+                status,
+                type: "upstream_error",
+                code: typeof code === "string" ? code : undefined,
+                message: err.message,
+            };
         }
         return { status: 502, type: "proxy_error", message: err.message };
     }
+
     return { status: 502, type: "proxy_error", message: "Unknown error" };
 }

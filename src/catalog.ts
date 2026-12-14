@@ -1,76 +1,106 @@
-// Model catalog: expose only E2EE-capable (Confidential TEE) models.
-import { BASE, MODEL_ALLOWLIST, MODELS_TTL, NEARAI_API_KEY } from "./config.js";
+// The model catalog: which models this proxy is allowed to serve.
+//
+// Only Confidential TEE models are exposed — those whose metadata says the
+// deployment runs vLLM with attestation support (the same capability check the
+// SDK performs before enabling E2EE). The catalog is cached and refreshed in
+// the background (stale-while-revalidate).
+import { baseUrl, modelAllowlist, modelsCacheTtlMs, nearApiKey } from "./config.js";
 import { httpError, isRecord } from "./utils.js";
 
-interface ModelEntry {
+const METADATA_PROBE_CONCURRENCY = 8;
+
+export interface ModelEntry {
     id: string;
     [key: string]: unknown;
+}
+
+interface CatalogState {
+    /** When the catalog was last refreshed (0 = never). */
+    refreshedAt: number;
+    /** E2EE-capable models, honoring the allowlist. */
+    models: ModelEntry[];
+    /** Set of E2EE-capable model ids, for fast membership checks. */
+    e2eeCapable: Set<string>;
+    /** In-flight refresh, if any. */
+    refreshing: Promise<void> | null;
+}
+
+const state: CatalogState = { refreshedAt: 0, models: [], e2eeCapable: new Set(), refreshing: null };
+
+/** Read-only view of the catalog for instant checks (e.g. /healthz). */
+export const catalogState: CatalogState = state;
+
+async function fetchJson(path: string): Promise<unknown> {
+    const res = await fetch(baseUrl + path, {
+        headers: { Authorization: `Bearer ${nearApiKey}` },
+    });
+    if (!res.ok) throw httpError(502, `GET ${path} -> HTTP ${res.status}`);
+    return res.json();
 }
 
 function isModelEntry(value: unknown): value is ModelEntry {
     return isRecord(value) && typeof value.id === "string";
 }
 
-async function apiGet(path: string): Promise<unknown> {
-    const res = await fetch(BASE + path, { headers: { Authorization: `Bearer ${NEARAI_API_KEY}` } });
-    if (!res.ok) throw httpError(502, `GET ${path} -> HTTP ${res.status}`);
-    return res.json();
-}
-
+/** Run fn over items with at most `limit` running at a time. */
 async function mapLimit<T>(items: readonly T[], limit: number, fn: (item: T) => Promise<void>): Promise<void> {
     const queue = [...items];
-    await Promise.all(
-        Array.from({ length: Math.min(limit, queue.length) }, async () => {
-            for (; ;) {
-                const item = queue.shift();
-                if (item === undefined) return;
-                await fn(item);
-            }
-        }),
-    );
-}
-
-export interface Catalog {
-    at: number;
-    all: ModelEntry[];
-    e2ee: Set<string>;
-    refreshing: Promise<void> | null;
-}
-export const catalog: Catalog = { at: 0, all: [], e2ee: new Set(), refreshing: null };
-
-async function refreshCatalog(): Promise<void> {
-    const list = await apiGet("/models");
-    const all = isRecord(list) && Array.isArray(list.data) ? list.data.filter(isModelEntry) : [];
-    const e2ee = new Set<string>();
-    await mapLimit(all, 8, async (m) => {
-        if (MODEL_ALLOWLIST.length > 0 && !MODEL_ALLOWLIST.includes(m.id)) return;
-        try {
-            const meta = await apiGet(`/model/${encodeURIComponent(m.id)}`);
-            const metadata = isRecord(meta) ? meta.metadata : undefined;
-            // Same capability check the SDK itself performs before enabling E2EE.
-            if (isRecord(metadata) && metadata.providerType === "vllm" && metadata.attestationSupported === true) {
-                e2ee.add(m.id);
-            }
-        } catch {
-            /* metadata unavailable -> treat as not E2EE-capable */
+    const workers = Array.from({ length: Math.min(limit, queue.length) }, async () => {
+        for (let item = queue.shift(); item !== undefined; item = queue.shift()) {
+            await fn(item);
         }
     });
-    catalog.at = Date.now();
-    catalog.all = all.filter((m) => e2ee.has(m.id));
-    catalog.e2ee = e2ee;
-    console.log(`[catalog] ${catalog.all.length}/${all.length} models are Confidential TEE (E2EE-capable)`);
+    await Promise.all(workers);
 }
 
-export function getCatalog(): Promise<Catalog> {
-    const stale = Date.now() - catalog.at >= MODELS_TTL;
-    if (!catalog.refreshing && (catalog.at === 0 || stale)) {
-        catalog.refreshing = refreshCatalog().finally(() => {
-            catalog.refreshing = null;
+/** A model is E2EE-capable when its metadata matches the SDK's own check. */
+function isE2eeCapable(metadata: unknown): boolean {
+    return isRecord(metadata)
+        && metadata.providerType === "vllm"
+        && metadata.attestationSupported === true;
+}
+
+async function refresh(): Promise<void> {
+    const listing = await fetchJson("/models");
+    const all = isRecord(listing) && Array.isArray(listing.data)
+        ? listing.data.filter(isModelEntry)
+        : [];
+
+    const e2eeCapable = new Set<string>();
+    await mapLimit(all, METADATA_PROBE_CONCURRENCY, async (model) => {
+        if (modelAllowlist.length > 0 && !modelAllowlist.includes(model.id)) return;
+        try {
+            const meta = await fetchJson(`/model/${encodeURIComponent(model.id)}`);
+            if (isE2eeCapable(isRecord(meta) ? meta.metadata : undefined)) {
+                e2eeCapable.add(model.id);
+            }
+        } catch {
+            // Metadata unavailable -> conservatively treat as not E2EE-capable.
+        }
+    });
+
+    state.refreshedAt = Date.now();
+    state.models = all.filter((m) => e2eeCapable.has(m.id));
+    state.e2eeCapable = e2eeCapable;
+    console.log(`[catalog] ${state.models.length}/${all.length} models are Confidential TEE (E2EE-capable)`);
+}
+
+/**
+ * Current catalog. Returns instantly with cached data; kicks off a background
+ * refresh when stale. The very first call waits for the initial load.
+ */
+export function getCatalog(): Promise<CatalogState> {
+    const isStale = Date.now() - state.refreshedAt >= modelsCacheTtlMs;
+
+    if (!state.refreshing && (state.refreshedAt === 0 || isStale)) {
+        state.refreshing = refresh().finally(() => {
+            state.refreshing = null;
         });
-        catalog.refreshing.catch(() => { }); // background refresh failures are non-fatal
+        state.refreshing.catch(() => { }); // background refresh failures are non-fatal
     }
-    if (catalog.at === 0 && catalog.refreshing) return catalog.refreshing.then(() => catalog);
-    return Promise.resolve(catalog); // stale-while-revalidate
-}
 
-export type { ModelEntry };
+    if (state.refreshedAt === 0 && state.refreshing) {
+        return state.refreshing.then(() => state);
+    }
+    return Promise.resolve(state); // stale-while-revalidate
+}

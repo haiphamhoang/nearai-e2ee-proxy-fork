@@ -1,39 +1,64 @@
-// Environment-driven configuration and the NEAR AI inference client.
+// All environment-driven settings live here, validated once at startup.
 import {
     InferenceClient,
     type InferenceClientOptions,
 } from "@nearai/inference-sdk/node";
 
-export const NEARAI_API_KEY = process.env.NEARAI_API_KEY;
-if (!NEARAI_API_KEY) {
-    console.error("NEARAI_API_KEY is required");
-    process.exit(1);
+function requireEnv(name: string): string {
+    const value = process.env[name];
+    if (!value) {
+        console.error(`${name} is required`);
+        process.exit(1);
+    }
+    return value;
 }
 
-export const BASE = (process.env.NEAR_BASE_URL ?? "https://cloud-api.near.ai/v1").replace(/\/+$/, "");
-export const PORT = Number(process.env.PORT ?? "8000");
-export const HOST = process.env.HOST ?? "0.0.0.0";
-export const PROXY_API_KEY = process.env.PROXY_API_KEY ?? "";
-const STRICT_TCB = process.env.STRICT_TCB === "true";
-export const MODEL_ALLOWLIST = (process.env.MODEL_ALLOWLIST ?? "").split(",").map((s) => s.trim()).filter(Boolean);
-export const MODELS_TTL = Number(process.env.MODELS_CACHE_TTL_MS ?? "600000") || 600000;
-export const MAX_BODY_BYTES = Number(process.env.MAX_BODY_BYTES ?? "33554432");
-export const VERIFY_STREAM_MODE = process.env.VERIFY_STREAM_MODE ?? "receipt-after";
-if (VERIFY_STREAM_MODE !== "receipt-after" && VERIFY_STREAM_MODE !== "receipt-before") {
+function numberEnv(name: string, fallback: number): number {
+    const parsed = Number(process.env[name] ?? String(fallback));
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+export const nearApiKey = requireEnv("NEARAI_API_KEY");
+export const baseUrl = (process.env.NEAR_BASE_URL ?? "https://cloud-api.near.ai/v1").replace(/\/+$/, "");
+export const port = numberEnv("PORT", 8000);
+export const host = process.env.HOST ?? "0.0.0.0";
+export const proxyApiKey = process.env.PROXY_API_KEY ?? "";
+
+// When set, only models whose Intel TDX TCB status is "UpToDate" are accepted.
+const strictTcb = process.env.STRICT_TCB === "true";
+
+// Comma-separated list of model ids the catalog may expose; empty means "all".
+export const modelAllowlist = (process.env.MODEL_ALLOWLIST ?? "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+export const modelsCacheTtlMs = numberEnv("MODELS_CACHE_TTL_MS", 600_000);
+export const maxBodyBytes = numberEnv("MAX_BODY_BYTES", 32 * 1024 * 1024);
+export const preflightRetryBudgetMs = numberEnv("PREFLIGHT_RETRY_BUDGET_MS", 60_000);
+
+export type VerifyStreamMode = "receipt-after" | "receipt-before";
+
+// "receipt-after": stream chunks to the client immediately, verify at the end.
+// "receipt-before": buffer all chunks, verify, then flush them.
+const verifyStreamMode = process.env.VERIFY_STREAM_MODE ?? "receipt-after";
+if (verifyStreamMode !== "receipt-after" && verifyStreamMode !== "receipt-before") {
     console.error("VERIFY_STREAM_MODE must be 'receipt-after' or 'receipt-before'");
     process.exit(1);
 }
-export const PREFLIGHT_RETRY_BUDGET_MS = Number(process.env.PREFLIGHT_RETRY_BUDGET_MS ?? "60000");
+export const verifyStream: VerifyStreamMode = verifyStreamMode;
 
 // The SDK verifies Gateway + model attestation (Intel TDX + NVIDIA GPU evidence),
 // pins Gateway TLS to the attested key, encrypts the whole request body to the
 // attested model key (E2EE v4 default since 0.4.0) and decrypts replies locally.
-const tcbStatuses = STRICT_TCB ? (["UpToDate"] as const) : undefined;
+const tcbPolicy = strictTcb ? { policy: { acceptedTcbStatuses: ["UpToDate"] as const } } : undefined;
+
 const clientOptions: InferenceClientOptions = {
-    baseUrl: BASE,
-    apiKey: NEARAI_API_KEY,
+    baseUrl,
+    apiKey: nearApiKey,
     e2ee: true,
-    gatewayVerification: tcbStatuses ? { policy: { acceptedTcbStatuses: tcbStatuses } } : undefined,
-    modelVerification: tcbStatuses ? { policy: { acceptedTcbStatuses: tcbStatuses } } : undefined,
+    gatewayVerification: tcbPolicy,
+    modelVerification: tcbPolicy,
 };
+
 export const client = new InferenceClient(clientOptions);

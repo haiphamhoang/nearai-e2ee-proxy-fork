@@ -1,37 +1,44 @@
 // Local auth and HTTP response/body helpers.
 import crypto from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { MAX_BODY_BYTES, PROXY_API_KEY } from "./config.js";
+import { maxBodyBytes, proxyApiKey } from "./config.js";
 import { httpError } from "./utils.js";
 
-// ---- Local auth (the client's key never leaves this machine) ----
-export function authorized(req: IncomingMessage): boolean {
-    if (!PROXY_API_KEY) return true;
-    const match = /^Bearer\s+(.+)$/i.exec(req.headers.authorization ?? "");
-    const raw = match?.[1] ?? req.headers["x-api-key"] ?? "";
-    const token = Array.isArray(raw) ? (raw[0] ?? "") : raw;
-    const a = crypto.createHash("sha256").update(token).digest();
-    const b = crypto.createHash("sha256").update(PROXY_API_KEY).digest();
-    return crypto.timingSafeEqual(a, b);
+/**
+ * Constant-time check of the client's key against PROXY_API_KEY.
+ * With no PROXY_API_KEY configured, every request is allowed.
+ */
+export function isAuthorized(req: IncomingMessage): boolean {
+    if (!proxyApiKey) return true;
+
+    const bearer = /^Bearer\s+(.+)$/i.exec(req.headers.authorization ?? "")?.[1];
+    const headerKey = req.headers["x-api-key"];
+    const presented = bearer ?? (Array.isArray(headerKey) ? headerKey[0] : headerKey) ?? "";
+
+    const presentedHash = crypto.createHash("sha256").update(presented).digest();
+    const expectedHash = crypto.createHash("sha256").update(proxyApiKey).digest();
+    return crypto.timingSafeEqual(presentedHash, expectedHash);
 }
 
-export function sendJson(res: ServerResponse, status: number, obj: unknown, headers: Record<string, string> = {}): void {
-    res.writeHead(status, { "Content-Type": "application/json", ...headers });
-    res.end(JSON.stringify(obj));
+export function sendJson(res: ServerResponse, status: number, body: unknown, extraHeaders: Record<string, string> = {}): void {
+    res.writeHead(status, { "Content-Type": "application/json", ...extraHeaders });
+    res.end(JSON.stringify(body));
 }
 
+/** Collect the request body, rejecting anything larger than maxBodyBytes. */
 export function readBody(req: IncomingMessage): Promise<Buffer> {
     return new Promise((resolve, reject) => {
         const chunks: Buffer[] = [];
-        let size = 0;
-        req.on("data", (c: Buffer) => {
-            size += c.length;
-            if (size > MAX_BODY_BYTES) {
+        let received = 0;
+
+        req.on("data", (chunk: Buffer) => {
+            received += chunk.length;
+            if (received > maxBodyBytes) {
                 reject(httpError(413, "Request body too large"));
                 req.destroy();
                 return;
             }
-            chunks.push(c);
+            chunks.push(chunk);
         });
         req.on("end", () => resolve(Buffer.concat(chunks)));
         req.on("error", reject);
