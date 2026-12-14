@@ -21,9 +21,9 @@ export function isRetryablePreflight(err: unknown): boolean {
 
     // Among API errors, only pre-inference resources are retryable; a failure
     // on the completion itself may already have been billed.
-    const { code, details } = sdk.failure;
-    if (code === "api.transport_failed" || code === "api.http_status") {
-        return details.resource !== "completion";
+    const failure = sdk.failure;
+    if (failure.code === "api.transport_failed" || failure.code === "api.http_status") {
+        return failure.details.resource !== "completion";
     }
     return false;
 }
