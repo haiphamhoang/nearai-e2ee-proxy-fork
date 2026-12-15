@@ -33,6 +33,16 @@ export const modelAllowlist = (process.env.MODEL_ALLOWLIST ?? "")
     .map((s) => s.trim())
     .filter(Boolean);
 
+// Comma-separated list of models kept warm (attestation pre-verified) at
+// startup and on a timer; empty means only recently used models are warmed.
+export const warmModels = (process.env.WARM_MODELS ?? "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+// How often warm models get a fresh attestation session.
+export const warmIntervalMs = numberEnv("WARM_INTERVAL_MS", 900_000); // 15 min
+
 export const modelsCacheTtlMs = numberEnv("MODELS_CACHE_TTL_MS", 600_000);
 export const maxBodyBytes = numberEnv("MAX_BODY_BYTES", 32 * 1024 * 1024);
 export const preflightRetryBudgetMs = numberEnv("PREFLIGHT_RETRY_BUDGET_MS", 60_000);

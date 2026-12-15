@@ -12,6 +12,7 @@ import { withPreflightRetry } from "./retry.js";
 import { sendJson } from "./http.js";
 import { httpError } from "./utils.js";
 import { toHttpError } from "./errors.js";
+import { noteModelUse } from "./warm.js";
 
 type ChatCompletionChunk = OpenAI.Chat.Completions.ChatCompletionChunk;
 // NonStreaming keeps `stream` optional, so `delete params.stream` stays legal.
@@ -35,6 +36,9 @@ export async function handleChat(res: ServerResponse, body: ChatRequestBody): Pr
         });
         return;
     }
+
+    // Track this model for the warm registry (kept warm between requests).
+    noteModelUse(body.model);
 
     // Abort the upstream request if the client goes away mid-flight.
     const abort = new AbortController();
