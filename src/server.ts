@@ -25,6 +25,7 @@ server.listen(port, host, () => {
     // Warm the catalog and pre-verify one model so the first real chat is fast.
     getCatalog()
         .then(async (catalog) => {
+            console.log(`[catalog] supported models: ${catalog.models.map((m) => m.id).join(", ") || "(none)"}`);
             const modelToWarm = catalog.models[0]?.id;
             if (!modelToWarm) return;
             try {
