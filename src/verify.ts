@@ -1,10 +1,11 @@
 // Response-receipt verification.
 //
 // A receipt is the provider's signature over the exact request/response bytes.
-// Lookup can fail transiently, so it is retried; cryptographic failures are
-// final. We additionally require the receipt to be signed by the model itself
+// Lookup can fail transiently (e.g. a flaky NVIDIA JWKS fetch), so every
+// SDK-marked retryable error is retried; only final failures are not. We
+// additionally require the receipt to be signed by the model itself
 // (provider_tee), not just by the Gateway.
-import { getSdkError, isVerificationError, type VerifiedCompletionResult, type VerifiedModelCompletionResult } from "@nearai/inference-sdk/node";
+import { getSdkError, type VerifiedCompletionResult, type VerifiedModelCompletionResult } from "@nearai/inference-sdk/node";
 import { client } from "./config.js";
 import { httpError, sleep } from "./utils.js";
 
@@ -19,9 +20,10 @@ export async function verifyReceipt(id: string): Promise<VerifiedCompletionResul
             return await client.verifyResponse(id);
         } catch (err) {
             lastError = err;
-            // Cryptographic/verification failures will not change on retry.
+            // Retry anything the SDK marks retryable (transient evidence/JWKS
+            // fetches, transport hiccups); only final failures stop at once.
             const sdk = getSdkError(err);
-            if (sdk && isVerificationError(sdk)) throw err;
+            if (sdk && !sdk.retryable) throw err;
             if (attempt < MAX_ATTEMPTS) await sleep(RETRY_DELAY_MS * attempt);
         }
     }
