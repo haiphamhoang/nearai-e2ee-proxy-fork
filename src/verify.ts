@@ -9,8 +9,8 @@ import { getSdkError, type VerifiedCompletionResult, type VerifiedModelCompletio
 import { client } from "./config.js";
 import { httpError, sleep } from "./utils.js";
 
-const MAX_ATTEMPTS = 3;
-const RETRY_DELAY_MS = 400;
+const MAX_ATTEMPTS = 5;
+const RETRY_DELAY_MS = 1_000;
 
 export async function verifyReceipt(id: string): Promise<VerifiedCompletionResult> {
     let lastError: unknown;
