@@ -31,3 +31,18 @@ server.listen(port, host, () => {
         })
         .catch(() => { });
 });
+
+// Graceful shutdown: stop accepting connections, drain in-flight requests,
+// then exit. Without this Node ignores SIGTERM and compose waits the full
+// 10s stop grace before killing the container.
+let shuttingDown = false;
+function shutdown(signal: string): void {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`${signal} received: shutting down`);
+    server.close(() => process.exit(0));
+    // Hard deadline in case a request hangs forever.
+    setTimeout(() => process.exit(0), 5_000).unref();
+}
+process.on("SIGTERM", () => shutdown("SIGTERM"));
+process.on("SIGINT", () => shutdown("SIGINT"));

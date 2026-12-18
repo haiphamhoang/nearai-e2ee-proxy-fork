@@ -13,6 +13,8 @@ services:
       WARM_INTERVAL_MS: ${WARM_INTERVAL_MS:-900000}
       PREFLIGHT_RETRY_BUDGET_MS: ${PREFLIGHT_RETRY_BUDGET_MS:-60000}
     restart: unless-stopped
+    stop_grace_period: 10s
+    init: true
     security_opt:
       - no-new-privileges:true
     cap_drop:
